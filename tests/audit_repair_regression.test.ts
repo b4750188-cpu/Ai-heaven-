@@ -6,6 +6,7 @@
  * 3. Tenant isolation in DefectDojo export and Draugr SARIF generation
  * 4. Target authorization rejection of external out-of-scope targets
  * 5. Full-Stack Express REST API routes for Security Center (/posture, /verify-seal, /sarif, /export)
+ * 6. Hostname matching in scope validation never widens the authorized target scope
  */
 
 import test from 'node:test';
@@ -186,5 +187,39 @@ test('AI Heaven End-to-End Audit & Regression Suite', async (t) => {
     assert.equal(scanRes.status, 403, 'Scanning unauthorized external targets must be rejected with HTTP 403');
     const errData = await scanRes.json();
     assert.match(errData.error, /outside the explicitly authorized/);
+  });
+
+  await t.test('6. Target Authorization: hostname matching must never widen the authorized scope', () => {
+    const scope = (target: string, allowedHosts: string[] = []) =>
+      securityCenterService.validateTargetAuthorization({ target, allowedHosts } as any);
+
+    // Hosts that merely CONTAIN an authorized local keyword (or an allowed host)
+    // must remain rejected instead of being treated as in-scope.
+    const hostileTargets = [
+      'https://evil-local.com',
+      'https://localhost.attacker.com',
+      'https://internal.example.com',
+      'https://notworkspace.example.com',
+      'http://127.0.0.1.attacker.com',
+      'https://evil.com/?redirect=local',
+      'https://evil-api.github.com'
+    ];
+
+    for (const hostileTarget of hostileTargets) {
+      const allowedHosts = hostileTarget.includes('github.com') ? ['api.github.com'] : [];
+      const check = scope(hostileTarget, allowedHosts);
+      assert.equal(check.authorized, false, `Target '${hostileTarget}' must not be authorized by substring matching`);
+      assert.match(check.reason || '', /outside the explicitly authorized/);
+    }
+
+    // Genuine loopback / workspace hosts stay authorized.
+    assert.equal(scope('localhost').authorized, true, 'localhost must remain authorized');
+    assert.equal(scope('http://127.0.0.1:3000/api/health').authorized, true, 'IPv4 loopback with port and path must remain authorized');
+    assert.equal(scope('http://[::1]:8080/').authorized, true, 'Bracketed IPv6 loopback must remain authorized');
+    assert.equal(scope('workspace').authorized, true, 'workspace host must remain authorized');
+
+    // Explicit allow-list matches on the resolved hostname, not on the raw URL string.
+    assert.equal(scope('https://api.github.com/repos', ['api.github.com']).authorized, true);
+    assert.equal(scope('https://sub.api.github.com', ['api.github.com']).authorized, true);
   });
 });

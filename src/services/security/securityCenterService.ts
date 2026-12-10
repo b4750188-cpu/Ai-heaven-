@@ -78,18 +78,40 @@ export class SecurityCenterService {
       return { authorized: false, reason: 'Target specification is missing.' };
     }
 
-    const target = targetScope.target.trim().toLowerCase();
-    const allowed = (targetScope.allowedHosts || []).map(h => h.trim().toLowerCase());
+    const rawTarget = targetScope.target.trim().toLowerCase();
 
-    // Permitted local/sandbox hosts
+    // Extract the bare hostname: strip scheme, userinfo, path, query, fragment and port.
+    let host = rawTarget.replace(/^[a-z0-9+.-]+:\/\//, '');
+    host = host.split('/')[0].split('?')[0].split('#')[0];
+    if (host.includes('@')) {
+      host = host.split('@').pop()!;
+    }
+    if (host.startsWith('[')) {
+      // Bracketed IPv6 literal, optionally followed by a port.
+      const closingBracket = host.indexOf(']');
+      host = closingBracket === -1 ? host.slice(1) : host.slice(1, closingBracket);
+    } else if ((host.match(/:/g) || []).length === 1) {
+      // Single colon means an IPv4/hostname plus an explicit port.
+      host = host.split(':')[0];
+    }
+    host = host.trim();
+
+    if (!host) {
+      return { authorized: false, reason: `Target '${rawTarget}' is not a valid hostname and cannot be authorized.` };
+    }
+
+    const allowed = (targetScope.allowedHosts || []).map(h => h.trim().toLowerCase()).filter(Boolean);
+
+    // Permitted local/sandbox hosts. Matching is exact-host (or subdomain) only:
+    // a substring such as 'local' inside 'evil-local.com' must never widen the scope.
     const authorizedLocalTargets = ['localhost', '127.0.0.1', '::1', 'workspace', 'internal', 'local'];
-    const isLocal = authorizedLocalTargets.some(t => target.includes(t));
-    const isExplicitlyAllowed = allowed.some(h => target === h || target.endsWith(`.${h}`));
+    const isLocal = authorizedLocalTargets.includes(host);
+    const isExplicitlyAllowed = allowed.some(h => host === h || host.endsWith(`.${h}`));
 
     if (!isLocal && !isExplicitlyAllowed) {
       return {
         authorized: false,
-        reason: `Target '${target}' is outside the explicitly authorized target scope. Only pre-approved assets or local workspace environments may be scanned.`
+        reason: `Target '${host}' is outside the explicitly authorized target scope. Only pre-approved assets or local workspace environments may be scanned.`
       };
     }
 
